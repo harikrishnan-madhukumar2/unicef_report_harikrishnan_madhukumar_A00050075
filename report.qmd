@@ -17,6 +17,7 @@ format:
     highlight-style: github
     fig-align: center
     cap-location: bottom
+    page-layout: full
     css: styles.css
 execute:
   warning: false
@@ -88,6 +89,12 @@ def unicef_theme():
 
 ---
 
+This report uses two datasets:
+
+- **UNICEF Indicator 2** — Maternal HIV testing records across 136 countries (2015–2024)
+- **UNICEF Metadata** — Country-level economic data including population and GDP per capita
+
+
 ```{python}
 #| label: Load and inspect datasets
 #| code-summary: "Load and inspect datasets"
@@ -106,67 +113,54 @@ meta = meta.rename({
     "birth_rate,_crude_(per_1,000_people)"    : "birth_rate",
 })
 
-# ── Summary overview of both datasets ─────────────────────────────────────────
-datasets = {
-    "UNICEF Indicator 2 (Maternal HIV Testing)" : ind2,
-    "UNICEF Metadata (World Bank Economic Data)": meta,
-}
+# ── Dataset overview using polars select + with_columns ───────────────────────
+print("Indicator 2 shape:", ind2.shape)
+print("Metadata shape   :", meta.shape)
 
-for name, df in datasets.items():
-    print(f"\n{'═' * 55}")
-    print(f"  {name}")
-    print(f"{'═' * 55}")
-    print(f"  Rows      : {df.shape[0]:,}")
-    print(f"  Columns   : {df.shape[1]}")
-    print(f"  Countries : {df['country'].n_unique()}")
-    if "time_period" in df.columns:
-        print(f"  Years     : {df['time_period'].min()} – {df['time_period'].max()}")
-    elif "year" in df.columns:
-        print(f"  Years     : {df['year'].min()} – {df['year'].max()}")
-    print(f"  Columns   : {df.columns}")
+# ── Column overview as polars dataframe ───────────────────────────────────────
+overview = pl.DataFrame({
+    "Dataset"   : ["UNICEF Indicator 2", "UNICEF Metadata"],
+    "Rows"      : [ind2.shape[0], meta.shape[0]],
+    "Columns"   : [ind2.shape[1], meta.shape[1]],
+    "Countries" : [ind2["country"].n_unique(), meta["country"].n_unique()],
+    "Year Min"  : [ind2["time_period"].min(), meta["year"].min()],
+    "Year Max"  : [ind2["time_period"].max(), meta["year"].max()],
+})
+print("\nDataset Overview:")
+print(overview)
 ```
----
 
 ```{python}
 #| label: Data quality checks
 #| code-summary: "Data quality checks"
 #| echo: true
 
-import pandas as pd
+# ── Null check for indicator_2 ────────────────────────────────────────────────
+# Build a structured polars table showing null counts per column
+ind2_nulls = pl.DataFrame({
+    "Column"      : ind2.columns,
+    "Null Count"  : [ind2[c].null_count() for c in ind2.columns],
+    "Null %"      : [round(100 * ind2[c].null_count() / ind2.shape[0], 1)
+                     for c in ind2.columns],
+}).filter(pl.col("Null Count") > 0)
 
-# ── Custom null report function ───────────────────────────────────────────────
-def null_report(df: pl.DataFrame, name: str) -> None:
-    """
-    Prints a structured null-value report for a polars DataFrame.
-    Identifies columns with missing data before analysis begins.
-    """
-    null_data = [
-        {"Column": col, "Null Count": df[col].null_count(),
-         "Null %": round(100 * df[col].null_count() / df.shape[0], 1)}
-        for col in df.columns
-    ]
-    null_df = pd.DataFrame(null_data)
-    has_nulls = null_df[null_df["Null Count"] > 0]
+print("Null values in unicef_indicator_2:")
+print(ind2_nulls if ind2_nulls.shape[0] > 0
+      else "  ✓ No null values found")
 
-    print(f"\n{'─' * 45}")
-    print(f"  Null Report : {name}")
-    print(f"  Total rows  : {df.shape[0]:,}")
-    print(f"{'─' * 45}")
+# ── Null check for metadata ───────────────────────────────────────────────────
+meta_nulls = pl.DataFrame({
+    "Column"      : meta.columns,
+    "Null Count"  : [meta[c].null_count() for c in meta.columns],
+    "Null %"      : [round(100 * meta[c].null_count() / meta.shape[0], 1)
+                     for c in meta.columns],
+}).filter(pl.col("Null Count") > 0)
 
-    if has_nulls.empty:
-        print("  ✓ No null values — dataset is complete.")
-    else:
-        print(has_nulls.to_string(index=False))
-    print(f"{'─' * 45}")
+print("\nNull values in unicef_metadata:")
+print(meta_nulls if meta_nulls.shape[0] > 0
+      else "  ✓ No null values found")
 
-null_report(ind2, "unicef_indicator_2")
-null_report(meta, "unicef_metadata")
-
-# ── Descriptive statistics on the core indicator ──────────────────────────────
-print("\n  obs_value descriptive statistics (women tested per record):")
-print(ind2.select("obs_value").describe())
-
-# ── Key EDA insight callouts ──────────────────────────────────────────────────
+# ── Key summary statistics as polars table ────────────────────────────────────
 top_country  = (
     ind2
     .group_by("country")
@@ -175,24 +169,31 @@ top_country  = (
     .row(0, named=True)
 )
 global_total = ind2["obs_value"].sum()
-india_share  = (top_country["total"] / global_total) * 100
-n_countries  = ind2["country"].n_unique()
-year_min     = ind2["time_period"].min()
-year_max     = ind2["time_period"].max()
-median_val   = ind2["obs_value"].median()
+india_share  = round((top_country["total"] / global_total) * 100, 1)
 
-print(f"\n{'─' * 45}")
-print(f"  📊 EDA Insight Summary")
-print(f"{'─' * 45}")
-print(f"  Countries covered       : {n_countries}")
-print(f"  Year range              : {year_min} – {year_max}")
-print(f"  Median women tested     : {median_val:,.0f} per record")
-print(f"  Top country             : {top_country['country']}")
-print(f"  Top country total       : {top_country['total'] / 1_000_000:.1f}M women")
-print(f"  Share of global total   : {india_share:.1f}%")
-print(f"{'─' * 45}")
+summary = pl.DataFrame({
+    "Metric"  : [
+        "Total records",
+        "Countries covered",
+        "Year range",
+        "Median women tested per record",
+        "Top country",
+        "Top country total",
+        "Top country share of global",
+    ],
+    "Value"   : [
+        str(ind2.shape[0]),
+        str(ind2["country"].n_unique()),
+        f"{ind2['time_period'].min()} – {ind2['time_period'].max()}",
+        f"{ind2['obs_value'].median():,.0f}",
+        top_country["country"],
+        f"{top_country['total'] / 1_000_000:.1f}M women",
+        f"{india_share}% of all recorded tests",
+    ],
+})
+print("\nEDA Summary — UNICEF Indicator 2:")
+print(summary)
 ```
----
 
 ```{python}
 #| label: Data transformations
@@ -213,7 +214,6 @@ latest_per_country = (
         pl.first("alpha_3_code").alias("iso3"),
     ])
 )
-print(f"✓ latest_per_country : {latest_per_country.shape[0]} countries")
 
 # ── 2. Total women tested per country across all years ────────────────────────
 # Purpose  : feeds the Bar Chart
@@ -225,7 +225,6 @@ total_by_country = (
     .agg(pl.sum("obs_value").alias("total_tested"))
     .sort("total_tested", descending=True)
 )
-print(f"✓ total_by_country   : {total_by_country.shape[0]} countries")
 
 # ── 3. Global time series ─────────────────────────────────────────────────────
 # Purpose  : feeds the Time-Series chart
@@ -237,16 +236,14 @@ global_trend = (
     .agg(pl.sum("obs_value").alias("total_tested"))
     .sort("time_period")
 )
-print(f"✓ global_trend       : {global_trend.shape[0]} yearly data points")
 
 # ── 4. Join indicator_2 with metadata ─────────────────────────────────────────
 # Purpose  : feeds the Scatterplot (GDP per capita vs testing rate)
-# Method   : left join on alpha_3_code + time_period
-# Why left : keeps all indicator rows even if metadata is missing,
-#            then we filter nulls explicitly — safer than inner join
-#            which silently drops unmatched countries
-# Why both keys : GDP changes year to year, so joining on country alone
-#                 would assign the wrong year's GDP value to each row
+# Why left join  : keeps all indicator rows even if metadata is missing,
+#                  then filter nulls explicitly — safer than inner join
+#                  which silently drops unmatched countries
+# Why both keys  : GDP changes year to year, joining on country alone
+#                  would assign the wrong year's GDP to each row
 merged = (
     ind2
     .join(
@@ -259,33 +256,49 @@ merged = (
         pl.col("gdp_per_capita").is_not_null() &
         pl.col("population").is_not_null()
     )
-    # Derive testing rate per 100,000 population
-    # Normalises for population size so cross-country comparisons
-    # are meaningful regardless of how large a country is
+    # Derive testing rate per 100,000 — normalises for population size
+    # making cross-country comparisons meaningful regardless of country size
     .with_columns(
         (pl.col("obs_value") / pl.col("population") * 100_000)
         .alias("testing_rate_per_100k")
     )
     .filter(pl.col("testing_rate_per_100k") > 0)
 )
-print(f"✓ merged             : {merged.shape[0]} country-year observations")
-print(f"  Countries matched  : {merged['country'].n_unique()}")
 
-# ── Summary of all transformations ────────────────────────────────────────────
+# ── Transformation summary as polars table ────────────────────────────────────
 global_2015  = global_trend.filter(pl.col("time_period") == 2015)["total_tested"][0]
 global_2024  = global_trend.filter(pl.col("time_period") == 2024)["total_tested"][0]
-pct_increase = ((global_2024 - global_2015) / global_2015) * 100
+pct_increase = round(((global_2024 - global_2015) / global_2015) * 100, 1)
 lowest_rate  = merged.sort("testing_rate_per_100k").row(0, named=True)
 
-print(f"\n{'─' * 45}")
-print(f"  📊 Transformation Summary")
-print(f"{'─' * 45}")
-print(f"  Global total 2015  : {global_2015 / 1_000_000:.1f}M")
-print(f"  Global total 2024  : {global_2024 / 1_000_000:.1f}M")
-print(f"  Increase           : {pct_increase:.1f}%")
-print(f"  Lowest rate        : {lowest_rate['country']} "
-      f"— {lowest_rate['testing_rate_per_100k']:.1f} per 100k")
-print(f"{'─' * 45}")
+transformation_summary = pl.DataFrame({
+    "Dataset"            : [
+        "latest_per_country",
+        "total_by_country",
+        "global_trend",
+        "merged",
+    ],
+    "Feeds"              : [
+        "World Map",
+        "Bar Chart",
+        "Time Series",
+        "Scatterplot",
+    ],
+    "Rows"               : [
+        latest_per_country.shape[0],
+        total_by_country.shape[0],
+        global_trend.shape[0],
+        merged.shape[0],
+    ],
+    "Key Metric"         : [
+        f"Latest year: {latest_per_country['latest_year'].max()}",
+        f"Top: India — {total_by_country['total_tested'].max() / 1_000_000:.1f}M",
+        f"2015→2024: +{pct_increase}%",
+        f"Lowest rate: {lowest_rate['country']} — {lowest_rate['testing_rate_per_100k']:.1f} per 100k",
+    ],
+})
+print("Transformation Summary:")
+print(transformation_summary)
 ```
 
 
@@ -304,6 +317,8 @@ inequalities that persist beneath the surface.
 
 ### Key Findings at a Glance
 
+::: {style="width: 70%;"}
+
 | Indicator | Value |
 |-----------|-------|
 | Countries with reported data | 136 |
@@ -313,6 +328,8 @@ inequalities that persist beneath the surface.
 | Global total tested in 2015 | 26.7M |
 | Global total tested in 2024 | 77.9M |
 | Percentage increase 2015–2024 | 191.6% |
+
+:::
 
 ---
 
