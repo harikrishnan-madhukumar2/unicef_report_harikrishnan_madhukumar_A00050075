@@ -1,0 +1,44 @@
+h1, h2, h3, h4 {
+  color: #1CABE2;
+}
+
+/* ── Keep the main report title dark ─────────────────── */
+.title {
+  color: #1A1A2E !important;
+  font-weight: 700;
+}
+
+/* ── Title stays dark ────────────────────────────── */
+h1.title {
+  color: #1A1A2E;
+  font-weight: 700;
+}
+
+/* ── Subtitle stays grey ─────────────────────────── */
+p.subtitle {
+  color: #6C757D;
+}
+
+/* ── Blockquote styling ──────────────────────────── */
+blockquote {
+  border-left: 4px solid #1CABE2;
+  background-color: #F0FAFF;
+  padding: 12px 20px;
+  border-radius: 4px;
+  color: #374EA2;
+  font-style: italic;
+}
+
+/* ── Table header styling ────────────────────────── */
+th {
+  background-color: #1CABE2;
+  color: white;
+  padding: 10px;
+}
+td {
+  padding: 8px 10px;
+  border-bottom: 1px solid #E0E0E0;
+}
+tr:nth-child(even) {
+  background-color: #F7FBFF;
+}

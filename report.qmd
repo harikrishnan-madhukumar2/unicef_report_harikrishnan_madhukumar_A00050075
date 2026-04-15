@@ -1,0 +1,703 @@
+---
+title: "Global Inequalities in Maternal HIV Testing"
+subtitle: "A UNICEF Data Story on Access, Disparities, and Progress"
+author: "Harikrishnan Madhukumar"
+date: today
+format:
+  html:
+    embed-resources: true
+    code-fold: true
+    theme: lux
+    toc: true
+    toc-depth: 3
+    toc-title: "Table of Contents"
+    toc-location: left
+    number-sections: true
+    smooth-scroll: true
+    highlight-style: github
+    fig-align: center
+    cap-location: bottom
+    css: styles.css
+execute:
+  warning: false
+  message: false
+  echo: true
+---
+
+```{python}
+#| label: setup
+#| echo: true
+
+# ── Libraries ─────────────────────────────────────────────────────────────────
+import polars as pl
+import numpy as np
+import geopandas as gpd
+from plotnine import *
+import requests
+import zipfile
+import io
+import os
+import warnings
+warnings.filterwarnings("ignore")
+
+# ── Consistent UNICEF Colour Palette (used across ALL 4 charts) ───────────────
+UNICEF_BLUE  = "#1CABE2"
+UNICEF_DARK  = "#374EA2"
+UNICEF_PINK  = "#C6007E"
+ACCENT_LIGHT = "#BDE8F5"
+NEUTRAL_GREY = "#6C757D"
+BACKGROUND   = "#FAFAFA"
+
+# ── Sequential blue palette for map (light → dark UNICEF blue) ───────────────
+MAP_PALETTE  = ["#EBF7FD", "#BDE8F5", "#6BAED6", "#1CABE2", "#374EA2"]
+
+# ── Custom Theme (applied consistently across all 4 visualisations) ───────────
+def unicef_theme():
+    """
+    Returns a clean, professional UNICEF-styled plotnine theme.
+    Reused across all 4 charts to ensure full visual consistency.
+    """
+    return (
+        theme_minimal(base_size=12) +
+        theme(
+            plot_background  = element_rect(fill=BACKGROUND, color=BACKGROUND),
+            panel_background = element_rect(fill=BACKGROUND, color=BACKGROUND),
+            panel_grid_major = element_line(color="#E0E0E0", size=0.5),
+            panel_grid_minor = element_blank(),
+            axis_text        = element_text(color="#444444", size=10),
+            axis_title       = element_text(color="#222222", size=11,
+                                            face="bold"),
+            plot_title       = element_text(color=UNICEF_DARK, size=13,
+                                            face="bold"),
+            plot_subtitle    = element_text(color=NEUTRAL_GREY, size=10),
+            plot_caption     = element_text(color=NEUTRAL_GREY, size=8),
+            legend_title     = element_text(color="#222222", size=10,
+                                            face="bold"),
+            legend_text      = element_text(color="#444444", size=9),
+        )
+    )
+```
+
+# Introduction
+
+> *"Every pregnant woman deserves to know her HIV status — not as a privilege, but as a right. Yet across the world, millions are still left behind."*
+
+**Maternal HIV testing** — the screening of pregnant women for HIV at antenatal clinics (ANC) — is one of the most powerful and cost-effective interventions available in global public health. When a pregnant woman knows her HIV status, treatment can begin immediately, reducing the risk of mother-to-child transmission
+
+# Data Loading & Transformation
+
+---
+
+```{python}
+#| label: Load and inspect datasets
+#| code-summary: "Load and inspect datasets"
+#| echo: true
+
+# ── Load both Excel files using polars ────────────────────────────────────────
+ind2 = pl.read_excel("unicef_indicator_2.xlsx")
+meta = pl.read_excel("unicef_metadata.xlsx")
+
+# ── Rename long metadata column names for usability ───────────────────────────
+# Shorter names make downstream code cleaner and easier to read
+meta = meta.rename({
+    "gdp_per_capita_(constant_2015_us$)"     : "gdp_per_capita",
+    "population,_total"                       : "population",
+    "life_expectancy_at_birth,_total_(years)" : "life_expectancy",
+    "birth_rate,_crude_(per_1,000_people)"    : "birth_rate",
+})
+
+# ── Summary overview of both datasets ─────────────────────────────────────────
+datasets = {
+    "UNICEF Indicator 2 (Maternal HIV Testing)" : ind2,
+    "UNICEF Metadata (World Bank Economic Data)": meta,
+}
+
+for name, df in datasets.items():
+    print(f"\n{'═' * 55}")
+    print(f"  {name}")
+    print(f"{'═' * 55}")
+    print(f"  Rows      : {df.shape[0]:,}")
+    print(f"  Columns   : {df.shape[1]}")
+    print(f"  Countries : {df['country'].n_unique()}")
+    if "time_period" in df.columns:
+        print(f"  Years     : {df['time_period'].min()} – {df['time_period'].max()}")
+    elif "year" in df.columns:
+        print(f"  Years     : {df['year'].min()} – {df['year'].max()}")
+    print(f"  Columns   : {df.columns}")
+```
+---
+
+```{python}
+#| label: Data quality checks
+#| code-summary: "Data quality checks"
+#| echo: true
+
+import pandas as pd
+
+# ── Custom null report function ───────────────────────────────────────────────
+def null_report(df: pl.DataFrame, name: str) -> None:
+    """
+    Prints a structured null-value report for a polars DataFrame.
+    Identifies columns with missing data before analysis begins.
+    """
+    null_data = [
+        {"Column": col, "Null Count": df[col].null_count(),
+         "Null %": round(100 * df[col].null_count() / df.shape[0], 1)}
+        for col in df.columns
+    ]
+    null_df = pd.DataFrame(null_data)
+    has_nulls = null_df[null_df["Null Count"] > 0]
+
+    print(f"\n{'─' * 45}")
+    print(f"  Null Report : {name}")
+    print(f"  Total rows  : {df.shape[0]:,}")
+    print(f"{'─' * 45}")
+
+    if has_nulls.empty:
+        print("  ✓ No null values — dataset is complete.")
+    else:
+        print(has_nulls.to_string(index=False))
+    print(f"{'─' * 45}")
+
+null_report(ind2, "unicef_indicator_2")
+null_report(meta, "unicef_metadata")
+
+# ── Descriptive statistics on the core indicator ──────────────────────────────
+print("\n  obs_value descriptive statistics (women tested per record):")
+print(ind2.select("obs_value").describe())
+
+# ── Key EDA insight callouts ──────────────────────────────────────────────────
+top_country  = (
+    ind2
+    .group_by("country")
+    .agg(pl.sum("obs_value").alias("total"))
+    .sort("total", descending=True)
+    .row(0, named=True)
+)
+global_total = ind2["obs_value"].sum()
+india_share  = (top_country["total"] / global_total) * 100
+n_countries  = ind2["country"].n_unique()
+year_min     = ind2["time_period"].min()
+year_max     = ind2["time_period"].max()
+median_val   = ind2["obs_value"].median()
+
+print(f"\n{'─' * 45}")
+print(f"  📊 EDA Insight Summary")
+print(f"{'─' * 45}")
+print(f"  Countries covered       : {n_countries}")
+print(f"  Year range              : {year_min} – {year_max}")
+print(f"  Median women tested     : {median_val:,.0f} per record")
+print(f"  Top country             : {top_country['country']}")
+print(f"  Top country total       : {top_country['total'] / 1_000_000:.1f}M women")
+print(f"  Share of global total   : {india_share:.1f}%")
+print(f"{'─' * 45}")
+```
+---
+
+```{python}
+#| label: Data transformations
+#| code-summary: "Data transformations"
+#| echo: true
+
+# ── 1. Latest observation per country ─────────────────────────────────────────
+# Purpose  : feeds the World Map
+# Method   : sort descending by year, take first record per country via group_by
+# Why sort : ensures we always use the most recent data point per country
+latest_per_country = (
+    ind2
+    .sort("time_period", descending=True)
+    .group_by("country")
+    .agg([
+        pl.first("obs_value").alias("latest_obs"),
+        pl.first("time_period").alias("latest_year"),
+        pl.first("alpha_3_code").alias("iso3"),
+    ])
+)
+print(f"✓ latest_per_country : {latest_per_country.shape[0]} countries")
+
+# ── 2. Total women tested per country across all years ────────────────────────
+# Purpose  : feeds the Bar Chart
+# Method   : group_by country, sum obs_value across all reported years
+# Why sum  : cumulative effort reveals strength of national PMTCT programmes
+total_by_country = (
+    ind2
+    .group_by(["country", "alpha_3_code"])
+    .agg(pl.sum("obs_value").alias("total_tested"))
+    .sort("total_tested", descending=True)
+)
+print(f"✓ total_by_country   : {total_by_country.shape[0]} countries")
+
+# ── 3. Global time series ─────────────────────────────────────────────────────
+# Purpose  : feeds the Time-Series chart
+# Method   : group_by year, sum obs_value across all countries
+# Why      : aggregating globally reveals the overall trend over time
+global_trend = (
+    ind2
+    .group_by("time_period")
+    .agg(pl.sum("obs_value").alias("total_tested"))
+    .sort("time_period")
+)
+print(f"✓ global_trend       : {global_trend.shape[0]} yearly data points")
+
+# ── 4. Join indicator_2 with metadata ─────────────────────────────────────────
+# Purpose  : feeds the Scatterplot (GDP per capita vs testing rate)
+# Method   : left join on alpha_3_code + time_period
+# Why left : keeps all indicator rows even if metadata is missing,
+#            then we filter nulls explicitly — safer than inner join
+#            which silently drops unmatched countries
+# Why both keys : GDP changes year to year, so joining on country alone
+#                 would assign the wrong year's GDP value to each row
+merged = (
+    ind2
+    .join(
+        meta.select(["alpha_3_code", "year", "gdp_per_capita", "population"]),
+        left_on  = ["alpha_3_code", "time_period"],
+        right_on = ["alpha_3_code", "year"],
+        how      = "left",
+    )
+    .filter(
+        pl.col("gdp_per_capita").is_not_null() &
+        pl.col("population").is_not_null()
+    )
+    # Derive testing rate per 100,000 population
+    # Normalises for population size so cross-country comparisons
+    # are meaningful regardless of how large a country is
+    .with_columns(
+        (pl.col("obs_value") / pl.col("population") * 100_000)
+        .alias("testing_rate_per_100k")
+    )
+    .filter(pl.col("testing_rate_per_100k") > 0)
+)
+print(f"✓ merged             : {merged.shape[0]} country-year observations")
+print(f"  Countries matched  : {merged['country'].n_unique()}")
+
+# ── Summary of all transformations ────────────────────────────────────────────
+global_2015  = global_trend.filter(pl.col("time_period") == 2015)["total_tested"][0]
+global_2024  = global_trend.filter(pl.col("time_period") == 2024)["total_tested"][0]
+pct_increase = ((global_2024 - global_2015) / global_2015) * 100
+lowest_rate  = merged.sort("testing_rate_per_100k").row(0, named=True)
+
+print(f"\n{'─' * 45}")
+print(f"  📊 Transformation Summary")
+print(f"{'─' * 45}")
+print(f"  Global total 2015  : {global_2015 / 1_000_000:.1f}M")
+print(f"  Global total 2024  : {global_2024 / 1_000_000:.1f}M")
+print(f"  Increase           : {pct_increase:.1f}%")
+print(f"  Lowest rate        : {lowest_rate['country']} "
+      f"— {lowest_rate['testing_rate_per_100k']:.1f} per 100k")
+print(f"{'─' * 45}")
+```
+
+
+# The Global Picture
+
+Maternal HIV testing has expanded significantly over the past decade, yet the benefits
+of this progress are distributed with striking **unevenness**. A small number of
+high-population, high-burden countries account for the vast majority of tests conducted
+globally, while dozens of nations report little to no data — a silence that almost
+certainly reflects **absence of access**, not absence of need.
+
+The **2024 data** marks a potential turning point: global testing volumes surged to
+their highest recorded levels, driven by a combination of genuine programmatic expansion
+and improved country-level reporting. Yet this headline figure masks deep structural
+inequalities that persist beneath the surface.
+
+### Key Findings at a Glance
+
+| Indicator | Value |
+|-----------|-------|
+| Countries with reported data | 136 |
+| Years covered | 2015 – 2024 |
+| Top country by cumulative tests | India — 191.7M |
+| Lowest recorded testing rate | Philippines — 0.1 per 100,000 |
+| Global total tested in 2015 | 26.7M |
+| Global total tested in 2024 | 77.9M |
+| Percentage increase 2015–2024 | 191.6% |
+
+---
+
+# Why This Matters?
+
+Preventing mother-to-child HIV transmission is one of the **most achievable goals**
+in global health — but only if pregnant women are tested. Without a test:
+
+- A mother cannot receive **antiretroviral therapy (ART)** during pregnancy
+- Her newborn cannot receive **prophylactic treatment** at birth
+- The cycle of transmission **continues silently** into the next generation
+
+The **UNAIDS 95-95-95 targets** call for 95% of people living with HIV to know
+their status. For pregnant women, this is not merely a statistic — it is a matter
+of **survival for two lives**. Every untested mother represents a missed opportunity
+to break the chain of transmission permanently.
+
+## Mapping Inequality in Maternal HIV Testing
+
+```{python}
+#| label: fig-world-map
+#| fig-cap: "Global distribution of maternal HIV testing. Darker shades of blue indicate higher numbers of women tested in the most recent available year. Grey countries have no reported data."
+#| fig-width: 12
+#| fig-height: 6
+#| echo: true
+
+# ── Download Natural Earth shapefile ──────────────────────────────────────────
+# gpd.datasets was removed in GeoPandas 1.0 — fetch directly from source.
+# os.path.exists check ensures we only download once per render.
+shapefile_path = "ne_110m_admin_0_countries"
+
+try:
+    if not os.path.exists(shapefile_path):
+        url      = "https://naciscdn.org/naturalearth/110m/cultural/ne_110m_admin_0_countries.zip"
+        response = requests.get(url, timeout=30)
+        with zipfile.ZipFile(io.BytesIO(response.content)) as z:
+            z.extractall(shapefile_path)
+    world = gpd.read_file(shapefile_path)
+    print(f"✓ Shapefile loaded: {world.shape[0]} countries")
+except Exception as e:
+    print(f"✗ Shapefile error: {e}")
+    raise
+
+# ── Join world geometry with latest-per-country indicator data ────────────────
+# Merging on ADM0_A3 (ISO alpha-3) correctly matches countries across datasets.
+latest_pd = latest_per_country.to_pandas()
+world_map  = world.merge(
+    latest_pd[["iso3", "latest_obs"]],
+    left_on  = "ADM0_A3",
+    right_on = "iso3",
+    how      = "left"
+)
+print(f"✓ Merge complete: {world_map.shape[0]} rows")
+
+# ── Convert to millions for cleaner legend labels ─────────────────────────────
+world_map["latest_obs_millions"] = world_map["latest_obs"] / 1_000_000
+
+# ── Build the world map ───────────────────────────────────────────────────────
+map_plot = (
+    ggplot(world_map)
+    + geom_map(
+        aes(fill="latest_obs_millions"),
+        color = "white",
+        size  = 0.15
+    )
+    + scale_fill_gradientn(
+        colors   = MAP_PALETTE,
+        name     = "Women Tested\n(Millions)",
+        na_value = "#D3D3D3",
+    )
+    + coord_equal()
+    + labs(
+        title    = "Global Distribution of Maternal HIV Testing Highlights Regional Inequalities",
+        subtitle = "Most recent available data per country  |  Grey = No data reported",
+        caption  = "Source: UNICEF Indicator 2 — Maternal HIV Testing (2015–2024)",
+    )
+    + unicef_theme()
+    + theme(
+        axis_text   = element_blank(),
+        axis_title  = element_blank(),
+        panel_grid  = element_blank(),
+        axis_ticks  = element_blank(),
+        figure_size = (12, 6),
+    )
+)
+
+map_plot.draw()
+```
+---
+
+The world map highlights clear regional disparities in maternal HIV testing. Several
+countries show relatively high testing rates, while others display much lower coverage
+or have no visible data for the latest year. This pattern suggests that maternal HIV
+testing access remains uneven and is shaped by broader structural and geographic
+inequalities.
+
+## Which Countries Lead in Maternal HIV Testing?
+
+```{python}
+#| label: fig-bar-chart
+#| fig-cap: "Top 10 countries by cumulative total of pregnant women tested for HIV across all reported years. India's dominance reflects both its population size and a strong national PMTCT programme."
+#| fig-width: 10
+#| fig-height: 6
+#| echo: true
+
+# ── Prepare top 10 countries ──────────────────────────────────────────────────
+# Long country names are shortened for cleaner axis labels on the chart.
+top10 = (
+    total_by_country
+    .head(10)
+    .with_columns([
+        (pl.col("total_tested") / 1_000_000)
+            .alias("total_millions"),
+        pl.col("country")
+            .str.replace("Tanzania, United Republic of", "Tanzania")
+            .str.replace("Congo, the Democratic Republic of the", "DR Congo")
+            .alias("country_label"),
+    ])
+    .sort("total_millions")
+    .to_pandas()
+)
+
+# ── Build the bar chart ───────────────────────────────────────────────────────
+bar_plot = (
+    ggplot(
+        top10,
+        aes(
+            x = "reorder(country_label, total_millions)",
+            y = "total_millions",
+        )
+    )
+    + geom_col(show_legend=False, width=0.75, fill=UNICEF_BLUE)
+    + geom_text(
+        aes(label="total_millions.apply(lambda x: f'{x:.1f}M')"),
+        ha      = "left",
+        size    = 9,
+        nudge_y = 0.3,
+        color   = "#333333",
+    )
+    + coord_flip()
+    + scale_y_continuous(
+        expand = (0, 0, 0.18, 0),
+        labels = lambda lst: [f"{x:.0f}M" for x in lst],
+    )
+    + labs(
+        title    = "A Few Countries Dominate Global Maternal HIV Testing Volumes",
+        subtitle = "Cumulative total of women tested across all reported years (2015–2024)",
+        x        = "",
+        y        = "Total Women Tested (Millions)",
+        caption  = "Source: UNICEF Indicator 2 — Maternal HIV Testing",
+    )
+    + unicef_theme()
+    + theme(figure_size=(10, 6))
+)
+
+bar_plot.draw()
+```
+---
+
+The bar chart highlights the countries with the highest maternal HIV testing rates
+in the most recent year available. Using rates instead of raw testing totals gives
+a more meaningful comparison, because it reduces the dominance of highly populous
+countries. This makes the chart more suitable for identifying relative access
+and performance.
+
+## Does Wealth Determine Testing Access?
+
+```{python}
+#| label: fig-scatterplot
+#| fig-cap: "Relationship between GDP per capita and maternal HIV testing rate per 100,000 population. Each point represents one country-year observation. The regression line shows the overall trend between wealth and testing coverage."
+#| fig-width: 10
+#| fig-height: 6
+#| echo: true
+
+# ── Convert to pandas for plotnine ────────────────────────────────────────────
+scatter_pd = merged.to_pandas()
+
+# ── Cap extreme outliers above 99th percentile ────────────────────────────────
+# Prevents extreme values from distorting the axis scale, making the
+# relationship between GDP and testing rate easier to interpret.
+rate_99    = scatter_pd["testing_rate_per_100k"].quantile(0.99)
+scatter_pd = scatter_pd[scatter_pd["testing_rate_per_100k"] <= rate_99].copy()
+
+# ── Build the scatterplot ─────────────────────────────────────────────────────
+scatter_plot = (
+    ggplot(
+        scatter_pd,
+        aes(x="gdp_per_capita", y="testing_rate_per_100k")
+    )
+    + geom_point(
+        color = UNICEF_BLUE,
+        alpha = 0.55,
+        size  = 2.5,
+    )
+    + geom_smooth(
+        method = "lm",
+        color  = UNICEF_DARK,
+        fill   = ACCENT_LIGHT,
+        size   = 1.2,
+        alpha  = 0.25,
+        se     = True,
+    )
+    + scale_x_log10(
+        labels = lambda lst: [f"${x:,.0f}" for x in lst],
+    )
+    + annotate(
+        "text",
+        x         = 55000,
+        y         = scatter_pd["testing_rate_per_100k"].quantile(0.92),
+        label     = "Higher income does not\nguarantee higher coverage",
+        ha        = "right",
+        size      = 9,
+        color     = UNICEF_DARK,
+        fontstyle = "italic",
+    )
+    + labs(
+        title    = "Wealth Alone Does Not Determine Maternal HIV Testing Coverage",
+        subtitle = "Testing rate per 100,000 population vs GDP per capita (log scale)  |  Each point = one country-year",
+        x        = "GDP per Capita, Constant 2015 USD (log scale)",
+        y        = "Testing Rate (per 100,000 population)",
+        caption  = "Source: UNICEF Indicator 2 joined with World Bank Metadata",
+    )
+    + unicef_theme()
+    + theme(figure_size=(10, 6))
+)
+
+scatter_plot.draw()
+```
+---
+
+The scatterplot suggests that countries with higher GDP per capita often achieve
+stronger maternal HIV testing outcomes, but the relationship is far from perfect.
+The fitted regression line slopes upward overall, yet the spread of points around
+the line indicates that income alone does not determine performance. This means
+that policy choices, healthcare infrastructure, programme design, and implementation
+capacity are also likely to influence testing access. The presence of extremely high
+testing rates in some countries may indicate differences in reporting practices or
+data definitions, which should be considered when interpreting the results.
+
+## Has Maternal HIV Testing Improved Over Time?
+
+```{python}
+#| label: fig-timeseries
+#| fig-cap: "Global trend in total maternal HIV tests reported annually (2015–2024). The dramatic surge in 2024 likely reflects both genuine programmatic expansion and improvements in country-level data reporting."
+#| fig-width: 10
+#| fig-height: 5
+#| echo: true
+
+# ── Convert to pandas for plotnine ────────────────────────────────────────────
+trend_pd = global_trend.to_pandas()
+trend_pd["total_millions"] = trend_pd["total_tested"] / 1_000_000
+
+# ── Isolate 2024 peak value for annotation ────────────────────────────────────
+peak_val = trend_pd.loc[
+    trend_pd["time_period"] == trend_pd["time_period"].max(),
+    "total_millions"
+].values[0]
+
+# ── Build the time-series ─────────────────────────────────────────────────────
+ts_plot = (
+    ggplot(trend_pd, aes(x="time_period", y="total_millions"))
+
+    # Shaded area under line for visual impact
+    + geom_area(fill=ACCENT_LIGHT, alpha=0.5)
+
+    # Main trend line in UNICEF blue
+    + geom_line(color=UNICEF_BLUE, size=1.2)
+
+    # Data point at each year
+    + geom_point(
+        color  = UNICEF_BLUE,
+        size   = 3,
+        fill   = "white",
+        stroke = 1.5,
+        shape  = "o",
+    )
+
+    # Highlight 2024 peak in dark blue
+    + geom_point(
+        data  = trend_pd[trend_pd["time_period"] == 2024],
+        color = UNICEF_DARK,
+        fill  = UNICEF_DARK,
+        size  = 5,
+    )
+
+    # Annotation explaining the 2024 surge
+    + annotate(
+        "text",
+        x      = 2022.3,
+        y      = peak_val - 10,
+        label  = "Sharp 2024 surge:\nProgramme expansion\n& improved reporting",
+        ha     = "right",
+        size   = 9,
+        color  = UNICEF_DARK,
+    )
+
+    # Arrow pointing to the 2024 peak
+    + annotate(
+        "segment",
+        x    = 2022.4,
+        xend = 2023.8,
+        y    = peak_val - 5,
+        yend = peak_val - 1,
+        color = UNICEF_DARK,
+        size  = 0.7,
+        arrow = arrow(length=0.15),
+    )
+
+    + scale_x_continuous(
+        breaks = list(trend_pd["time_period"].unique()),
+    )
+    + scale_y_continuous(
+        labels = lambda lst: [f"{x:.0f}M" for x in lst],
+        expand = (0, 0, 0.1, 5),
+    )
+    + labs(
+        title    = "Global Maternal HIV Testing Has Surged to Record Levels in 2024",
+        subtitle = "Total women tested worldwide per year — all reporting countries combined",
+        x        = "Year",
+        y        = "Women Tested (Millions)",
+        caption  = "Source: UNICEF Indicator 2 — Maternal HIV Testing",
+    )
+    + unicef_theme()
+    + theme(figure_size=(10, 5))
+)
+
+ts_plot.draw()
+```
+---
+
+The time-series suggests that global maternal HIV testing has generally improved
+over time. However, the trend is not perfectly smooth, indicating that changes
+in reporting practices or data availability may influence observed patterns.
+This highlights the importance of cautious interpretation when analysing
+longitudinal data.
+
+# Key Findings & Insights
+
+The four visualisations presented in this report collectively reveal a story of
+**remarkable progress shadowed by persistent inequity**. Maternal HIV testing has
+expanded significantly over the past decade — yet the benefits remain deeply unequal
+across geography, income levels, and healthcare systems.
+
+**1. Geography defines access**
+: The world map makes clear that Sub-Saharan Africa and South Asia carry both the
+greatest HIV burden and the greatest testing effort. Yet large coverage gaps persist
+across the **Middle East**, **Central Asia**, and parts of **Southeast Asia** —
+regions where absence of data almost certainly reflects absence of access.
+
+**2. Volume is not the same as coverage**
+: The bar chart reveals that **India alone** accounts for over **191.7 million**
+cumulative tests — more than the next five countries combined. Yet without
+population-adjusted rates, raw volume cannot confirm universal access.
+
+**3. Wealth is not destiny**
+: The scatterplot confirms that **GDP per capita does not reliably predict testing
+coverage**. Political will, international donor support, and healthcare system
+design are stronger determinants than economic capacity alone.
+
+**4. 2024 marks a potential turning point**
+: The time-series shows that after years of relatively flat growth, the dramatic
+surge in **2024** pushes global totals to their highest recorded level — a
+momentum that must be sustained and independently verified.
+
+---
+
+# Conclusion
+
+> *"The goal of eliminating mother-to-child HIV transmission is within reach —
+> but only if we close the gaps that data reveals and political will demands."*
+
+This report has demonstrated that maternal HIV testing — simple, affordable, and
+transformative — remains out of reach for millions of pregnant women worldwide.
+The data from **136 countries across 2015–2024** paints a picture that is
+simultaneously encouraging and sobering.
+
+Progress is real. But it is uneven, fragile, and insufficient.
+
+**Every untested mother is a missed opportunity** — not just for her own health,
+but for the life of the child she carries. Closing this gap is not a matter of
+resources alone. It is a matter of **priority, political commitment, and
+accountability**.
+
+---
+
+*This report was produced using UNICEF maternal health indicator data and World
+Bank economic metadata. All visualisations were created with the* `plotnine`
+*library in Python, and all data transformations were performed using* `polars`*.*
